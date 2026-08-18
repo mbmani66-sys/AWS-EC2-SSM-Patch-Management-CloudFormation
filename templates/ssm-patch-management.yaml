@@ -1,0 +1,143 @@
+AWSTemplateFormatVersion: '2010-09-09'
+
+Description: EC2 SSM Patch Management using AWS Systems Manager and CloudFormation
+
+Parameters:
+
+  InstanceType:
+    Type: String
+    Default: t2.micro
+    Description: EC2 instance type
+
+Resources:
+
+  # IAM role used by the EC2 instance to communicate with Systems Manager
+  SSMInstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: EC2-SSM-PatchManagement-Role
+
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - ec2.amazonaws.com
+            Action:
+              - sts:AssumeRole
+
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+
+
+  # Instance profile attaches the IAM role to EC2
+  SSMInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: EC2-SSM-PatchManagement-Profile
+
+      Roles:
+        - !Ref SSMInstanceRole
+
+
+  # Security group
+  PatchManagementSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Security group for SSM managed EC2 instance
+
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          CidrIp: 0.0.0.0/0
+
+
+  # EC2 instance
+  PatchManagementInstance:
+    Type: AWS::EC2::Instance
+
+    Properties:
+
+      ImageId: !Sub
+        - '{{resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64}}'
+        - {}
+
+      InstanceType: !Ref InstanceType
+
+      IamInstanceProfile:
+        !Ref SSMInstanceProfile
+
+      SecurityGroupIds:
+        - !Ref PatchManagementSecurityGroup
+
+      Tags:
+        - Key: Name
+          Value: SSM-Patch-Management-Server
+
+        - Key: Environment
+          Value: DevOps-Demo
+
+      UserData:
+        Fn::Base64: |
+          #!/bin/bash
+
+          dnf update -y
+
+          systemctl enable amazon-ssm-agent
+          systemctl start amazon-ssm-agent
+
+          echo "SSM Patch Management Demo Server" > /tmp/ssm-patch-demo.txt
+
+
+  # Systems Manager Patch Association
+  PatchAssociation:
+    Type: AWS::SSM::Association
+
+    Properties:
+
+      Name: AWS-ApplyPatchBaseline
+
+      AssociationName: EC2-Patch-Management
+
+      Targets:
+        - Key: InstanceIds
+          Values:
+            - !Ref PatchManagementInstance
+
+      Parameters:
+        Operation:
+          - Install
+
+        RebootOption:
+          - RebootIfNeeded
+
+      ScheduleExpression: rate(7 days)
+
+      ComplianceSeverity: MEDIUM
+
+      MaxConcurrency: '1'
+
+      MaxErrors: '1'
+
+
+Outputs:
+
+  InstanceId:
+    Description: EC2 instance managed by Systems Manager
+    Value: !Ref PatchManagementInstance
+
+
+  InstanceRole:
+    Description: IAM role attached to the EC2 instance
+    Value: !Ref SSMInstanceRole
+
+
+  InstanceProfile:
+    Description: IAM instance profile
+    Value: !Ref SSMInstanceProfile
+
+
+  PatchAssociationId:
+    Description: Systems Manager patch association ID
+    Value: !Ref PatchAssociation
